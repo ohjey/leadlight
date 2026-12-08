@@ -51,12 +51,8 @@ import java.util.List;
 public final class DhLods {
 
 	/** The interface with the one method, and the one thing this class stands in for. */
-	private static final String TERRAIN_RENDERER =
-			"com.seibel.distanthorizons.core.wrapperInterfaces.render.renderPass.IDhTerrainRenderer";
-
-	/** The renderer that reads that interface out of the injector, once, and keeps it in a field. */
-	private static final String LOD_RENDERER =
-			"com.seibel.distanthorizons.core.render.renderer.LodRenderer";
+	private static final String TERRAIN_RENDERER = "com.seibel.distanthorizons.api.interfaces."
+			+ "render.renderDef.IDhApiTerrainRenderer";
 
 	private static final String BUFFER_CONTAINER = "com.seibel.distanthorizons.core.dataObjects."
 			+ "render.bufferBuilding.LodBufferContainer";
@@ -139,12 +135,12 @@ public final class DhLods {
 	/** What stands in its place, kept so that a frame can tell whether it is still standing. */
 	private static Object substitute;
 
-	private static Object lodRenderer;
-	private static Field rendererField;
+	private static volatile boolean taken;
 
-	private static Field opaqueBuffersField;
-	private static Field translucentBuffersField;
-	private static Field cornerField;
+	private static Method opaqueBuffersMethod;
+	private static Method withoutSsaoBuffersMethod;
+	private static Method translucentBuffersMethod;
+	private static Method cornerMethod;
 	private static Field vertexBufferField;
 	private static Method indexBufferMethod;
 	private static Field indexCountField;
@@ -169,9 +165,11 @@ public final class DhLods {
 	 */
 	private static MethodHandle setGet;
 
-	private static Method cornerX;
-	private static Method cornerY;
-	private static Method cornerZ;
+	private static Field cornerX;
+	private static Field cornerY;
+	private static Field cornerZ;
+
+	private static boolean opaqueTaken;
 
 	/** Said once a session, of the first pass that came through here carrying anything. */
 	private static boolean reported;
@@ -289,18 +287,11 @@ public final class DhLods {
 				return;
 			}
 
-			Object standing = rendererField.get(lodRenderer);
-			if (standing != substitute) {
-				// Null while DH has not bound its renderers yet, which is every frame before the
-				// first one it draws. Keeping null would lose DH's own renderer for good, so the
-				// substitution waits for something to fall back on.
-				if (standing == null) {
-					return;
-				}
-
-				original = standing;
-				rendererField.set(lodRenderer, substitute);
-			}
+			// DH 3.4 asks its render definition for the terrain renderer on every pass, and the
+			// mixin on that getter answers with the substitute while this is set: there is no field
+			// of DH's to write into any more, so the takeover is a flag and the renderer it stands
+			// in front of is whatever the getter was about to return.
+			taken = true;
 
 			// After the substitution and never instead of it: what it holds off is a cost, so a
 			// road to it that cannot be walked leaves the far terrain served all the same. Says so
@@ -598,11 +589,6 @@ public final class DhLods {
 
 		try {
 			Class<?> rendererType = Class.forName(TERRAIN_RENDERER);
-			Class<?> lodRendererType = Class.forName(LOD_RENDERER);
-
-			lodRenderer = lodRendererType.getField("INSTANCE").get(null);
-			rendererField = lodRendererType.getDeclaredField("terrainRenderer");
-			rendererField.setAccessible(true);
 
 			// The switch is published API, so the road to it is short: the delayed holder and the
 			// one setter on the proxy's interface.
@@ -647,13 +633,14 @@ public final class DhLods {
 	 */
 	private static void resolveGeometry() throws ReflectiveOperationException {
 		Class<?> container = Class.forName(BUFFER_CONTAINER);
-		opaqueBuffersField = container.getField("vboOpaqueWrappers");
-		translucentBuffersField = container.getField("vboTransparentWrappers");
-		cornerField = container.getField("minCornerBlockPos");
+		opaqueBuffersMethod = container.getMethod("getVboOpaqueWrappers");
+		withoutSsaoBuffersMethod = container.getMethod("getVboWithoutSsaoWrappers");
+		translucentBuffersMethod = container.getMethod("getVboTransparentWrappers");
+		cornerMethod = container.getMethod("getMinCornerBlockPos");
 
-		cornerX = cornerField.getType().getMethod("getX");
-		cornerY = cornerField.getType().getMethod("getY");
-		cornerZ = cornerField.getType().getMethod("getZ");
+		cornerX = cornerMethod.getReturnType().getField("x");
+		cornerY = cornerMethod.getReturnType().getField("y");
+		cornerZ = cornerMethod.getReturnType().getField("z");
 
 		Class<?> set = Class.forName(SORTED_SET);
 		setSize = set.getMethod("size");
@@ -675,15 +662,31 @@ public final class DhLods {
 
 		@Override
 		public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-			if (usable && "render".equals(method.getName()) && args != null && args.length == 4) {
-				boolean opaque = (Boolean) args[1];
+			if (usable && "render".equals(method.getName()) && args != null && args.length == 3) {
+				String pass = ((Enum<?>) args[1]).name();
+				boolean opaque = !"TRANSPARENT".equals(pass);
+
+				// DH 3.4 draws its opaque half in two calls, the buffers that take the ambient
+				// occlusion and the ones that do not (tall grass among them), and this engine draws
+				// the half whole: both lists are read on the first call, and the second one is
+				// answered with whatever the first one was. A half handed back to DH is handed back
+				// in both calls, or the second would be the only part of it drawn.
+				if ("OPAQUE_WITHOUT_SSAO".equals(pass) && opaqueTaken) {
+					return null;
+				}
+
 				try {
 					List<Section> sections = sections(args[2], opaque);
 					report(sections, opaque);
 					// Drawn by the pack, or handed straight back to DH below. There is no third answer
 					// and no half of one: a pass this engine records and then lets DH record again
 					// would draw the far terrain twice, once lit by each engine.
-					if (DistantDraw.draw(opaque, sections)) {
+					boolean drew = DistantDraw.draw(opaque, sections);
+					if (opaque) {
+						opaqueTaken = drew;
+					}
+
+					if (drew) {
 						return null;
 					}
 				} catch (GpuDeviceLossException e) {
@@ -725,7 +728,7 @@ public final class DhLods {
 	public static void handBack() {
 		clouds(false);
 
-		if (substitute != null && original != null) {
+		if (substitute != null) {
 			restore();
 		}
 	}
@@ -735,13 +738,9 @@ public final class DhLods {
 	 * terrain it has stopped being able to serve.
 	 */
 	private static void restore() {
-		try {
-			rendererField.set(lodRenderer, original);
-		} catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-			// Nothing left to try: the field that was written once cannot be written back. Said at
-			// debug alone, the line that brought us here having already told the reader what is lost.
-			Leadlight.logger().debug("Distant Horizons' own far terrain renderer cannot be put back", e);
-		}
+		// DH's getter answers with its own renderer again from the next call on.
+		taken = false;
+		opaqueTaken = false;
 
 		// And its own frame order with it, so a DH handed back draws exactly as it does where this
 		// engine does not stand in the way. Iris clears the same switch when it stops overriding
@@ -911,42 +910,20 @@ public final class DhLods {
 
 		for (int index = 0; index < count; index++) {
 			Object one = containers[index];
-			Object[] wrappers =
-					(Object[]) (opaque ? opaqueBuffersField : translucentBuffersField).get(one);
-			if (wrappers == null) {
-				continue;
-			}
-
 			pieces.clear();
-			for (Object wrapper : wrappers) {
-				if (wrapper == null || !uploadedField.getBoolean(wrapper)) {
-					continue;
-				}
-
-				// Asked once and kept: the read below it is reflective like every other here, and it
-				// answered the same number twice for every buffer of every section of every frame so
-				// that one check could have it on the one frame a session where it looks.
-				int written = vertexCountField.getInt(wrapper);
-				if (written <= 0) {
-					continue;
-				}
-
-				Object vertices = vertexBufferField.get(wrapper);
-				Object indices = indexBufferMethod.invoke(wrapper);
-				if (vertices instanceof GpuBuffer vertexBuffer
-						&& indices instanceof GpuBuffer indexBuffer
-						&& !vertexBuffer.isClosed()) {
-					checkStride(vertexBuffer, written);
-					pieces.add(new Piece(vertexBuffer, indexBuffer, indexCountField.getInt(wrapper)));
-				}
+			if (opaque) {
+				collect(pieces, (Object[]) opaqueBuffersMethod.invoke(one));
+				collect(pieces, (Object[]) withoutSsaoBuffersMethod.invoke(one));
+			} else {
+				collect(pieces, (Object[]) translucentBuffersMethod.invoke(one));
 			}
 
 			if (!pieces.isEmpty()) {
-				Object corner = cornerField.get(one);
+				Object corner = cornerMethod.invoke(one);
 				// Handed the working list, not a copy of it: the record's own constructor copies, so
 				// copying here made the same array twice.
-				sections.add(new Section((Integer) cornerX.invoke(corner),
-						(Integer) cornerY.invoke(corner), (Integer) cornerZ.invoke(corner), pieces));
+				sections.add(new Section(cornerX.getInt(corner), cornerY.getInt(corner),
+						cornerZ.getInt(corner), pieces));
 			}
 		}
 
@@ -960,6 +937,52 @@ public final class DhLods {
 		// same list answer several frames: {@code DistantDraw} keeps it for the light's own stage at
 		// the tail of the frame and puts a fresh one in its place.
 		return sections;
+	}
+
+	/**
+	 * Adds the uploaded buffers of one wrapper array to a section's pieces, in the objects of this
+	 * engine and out of DH's. A container hands back an empty array rather than null, and a buffer
+	 * not uploaded yet, or already closed, is skipped as it always was.
+	 */
+	private static void collect(List<Piece> pieces, Object[] wrappers)
+			throws ReflectiveOperationException {
+		for (Object wrapper : wrappers) {
+			if (wrapper == null || !uploadedField.getBoolean(wrapper)) {
+				continue;
+			}
+
+			// Asked once and kept: the read below it is reflective like every other here, and it
+			// answered the same number twice for every buffer of every section of every frame so
+			// that one check could have it on the one frame a session where it looks.
+			int written = vertexCountField.getInt(wrapper);
+			if (written <= 0) {
+				continue;
+			}
+
+			Object vertices = vertexBufferField.get(wrapper);
+			Object indices = indexBufferMethod.invoke(wrapper);
+			if (vertices instanceof GpuBuffer vertexBuffer
+					&& indices instanceof GpuBuffer indexBuffer
+					&& !vertexBuffer.isClosed()) {
+				checkStride(vertexBuffer, written);
+				pieces.add(new Piece(vertexBuffer, indexBuffer, indexCountField.getInt(wrapper)));
+			}
+		}
+	}
+
+	/**
+	 * What the substitute is for DH's getter: the renderer to answer with. DH's own while no pack
+	 * is drawn or the takeover has been given up, and the substitute otherwise, remembering what
+	 * it stands in front of so that a half it hands back goes where it would have gone. Called by
+	 * the mixin on every answer of the getter, so it does nothing a frame would notice.
+	 */
+	public static Object terrainRenderer(Object standing) {
+		if (!taken || standing == null || standing == substitute) {
+			return standing;
+		}
+
+		original = standing;
+		return substitute;
 	}
 
 	/** Says once what the far terrain really holds, which is what tells a reader it is reachable. */

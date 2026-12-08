@@ -33,7 +33,8 @@ public final class DistantMesh {
 			DistantVertex.META, 6,
 			DistantVertex.COLOUR, 8,
 			DistantVertex.MATERIAL, 12,
-			DistantVertex.NORMAL, 13);
+			DistantVertex.NORMAL, 13,
+			DistantVertex.OFFSET, 16);
 
 	/** What each element is, which is DH's answer and no reading of ours. */
 	private static final Map<String, GpuFormat> FORMATS = Map.of(
@@ -41,14 +42,17 @@ public final class DistantMesh {
 			DistantVertex.META, GpuFormat.R16_UINT,
 			DistantVertex.COLOUR, GpuFormat.RGBA8_UNORM,
 			DistantVertex.MATERIAL, GpuFormat.R8_UINT,
-			DistantVertex.NORMAL, GpuFormat.R8_UINT);
+			DistantVertex.NORMAL, GpuFormat.R8_UINT,
+			DistantVertex.OFFSET, GpuFormat.RGBA8_UINT);
 
 	/**
-	 * Sixteen bytes: the five elements above and a texture tile at fourteen that nothing declares.
-	 * Checked against what DH's own buffers hold rather than trusted, {@code dh/DhLods} dividing a
-	 * buffer's length by the vertices DH says are in it.
+	 * Twenty-four bytes, DH 3.4's {@code POS_META_COLOR_MATERIAL_NORMAL_TEXTURE_OFFSET}: the five
+	 * elements of the sixteen byte format, a texture tile at fourteen that nothing declares, the
+	 * sub-block offset and its flags at sixteen, and a model texture position and normal at twenty
+	 * that nothing declares either. Checked against what DH's own buffers hold rather than
+	 * trusted, {@code dh/DhLods} dividing a buffer's length by the vertices DH says are in it.
 	 */
-	public static final int STRIDE = 16;
+	public static final int STRIDE = 24;
 
 	private DistantMesh() {
 	}
