@@ -245,7 +245,7 @@ public enum VertexInputs {
 			case PARTICLE -> ParticleVertex.ATTRIBUTES;
 			case SKY -> SkyVertex.ATTRIBUTES;
 			case CLOUDS -> CloudVertex.ATTRIBUTES;
-			case DISTANT -> DistantVertex.ATTRIBUTES;
+			case DISTANT -> DistantVertex.attributes();
 			case WORLD -> List.of();
 		};
 	}
