@@ -1,5 +1,6 @@
 package dev.leadlight.render;
 
+import dev.leadlight.dh.DhGeneration;
 import dev.leadlight.glsl.DistantVertex;
 
 import com.mojang.blaze3d.GpuFormat;
@@ -45,6 +46,9 @@ public final class DistantMesh {
 			DistantVertex.NORMAL, GpuFormat.R8_UINT,
 			DistantVertex.OFFSET, GpuFormat.RGBA8_UINT);
 
+	/** Sixteen bytes, DH 3.3's vertex: the five elements below the offset and a texture tile at fourteen. */
+	private static final int LEGACY_STRIDE = 16;
+
 	/**
 	 * Twenty-four bytes, DH 3.4's {@code POS_META_COLOR_MATERIAL_NORMAL_TEXTURE_OFFSET}: the five
 	 * elements of the sixteen byte format, a texture tile at fourteen that nothing declares, the
@@ -52,7 +56,12 @@ public final class DistantMesh {
 	 * that nothing declares either. Checked against what DH's own buffers hold rather than
 	 * trusted, {@code dh/DhLods} dividing a buffer's length by the vertices DH says are in it.
 	 */
-	public static final int STRIDE = 24;
+	private static final int MODERN_STRIDE = 24;
+
+	/** The vertex size of the installed DH, which {@code dh/DhLods} checks its buffers against. */
+	public static int stride() {
+		return DhGeneration.modern() ? MODERN_STRIDE : LEGACY_STRIDE;
+	}
 
 	private DistantMesh() {
 	}
@@ -74,7 +83,7 @@ public final class DistantMesh {
 			// How far to the next element the stage declares, or to the end of the vertex for the
 			// last of them. That difference is the element's own width plus every byte DH wrote that
 			// this stage does not read.
-			int next = index + 1 < carried.size() ? OFFSETS.get(carried.get(index + 1)) : STRIDE;
+			int next = index + 1 < carried.size() ? OFFSETS.get(carried.get(index + 1)) : stride();
 			builder.addAttribute(element, next - at, FORMATS.get(element));
 		}
 

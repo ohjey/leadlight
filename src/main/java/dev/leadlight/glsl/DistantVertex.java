@@ -1,5 +1,7 @@
 package dev.leadlight.glsl;
 
+import dev.leadlight.dh.DhGeneration;
+
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -103,14 +105,23 @@ public final class DistantVertex {
 	/**
 	 * The elements DH's mesh carries, in its own order. The texture tile between the normal and the
 	 * offset, and the model texture position and normal after it, are deliberately absent: nothing
-	 * here reads them. The offset is always declared, so the texture tile left out in front of it
-	 * is a hole the stride form of the builder steps over.
+	 * here reads them. On DH 3.4 the offset is always declared, so the texture tile left out in front
+	 * of it is a hole the stride form of the builder steps over.
 	 */
-	public static final List<String> ATTRIBUTES =
-			List.of(POSITION, META, COLOUR, MATERIAL, NORMAL, OFFSET);
+	private static final List<String> MODERN = List.of(POSITION, META, COLOUR, MATERIAL, NORMAL, OFFSET);
 
-	/** The three nothing may leave off: without them there is no vertex at all. */
-	private static final Set<String> ALWAYS = Set.of(POSITION, META, OFFSET);
+	/** The sixteen byte vertex of DH 3.3, which has no sub-block offset. */
+	private static final List<String> LEGACY = List.of(POSITION, META, COLOUR, MATERIAL, NORMAL);
+
+	/** The elements of the vertex DH writes, which depend on the DH generation installed. */
+	public static List<String> attributes() {
+		return DhGeneration.modern() ? MODERN : LEGACY;
+	}
+
+	/** The ones nothing may leave off: without them there is no vertex at all. */
+	private static Set<String> always() {
+		return DhGeneration.modern() ? Set.of(POSITION, META, OFFSET) : Set.of(POSITION, META);
+	}
 
 	/** The name of {@link VertexPrologue#SYNTHESIZED} this mesh answers for real. */
 	public static final Set<String> ANSWERED = Set.of("dhMaterialId");
@@ -143,7 +154,7 @@ public final class DistantVertex {
 	 * @param synthesized the vertex inputs the pack declared for itself, by name and type
 	 */
 	public static Set<String> reads(Set<String> used, Map<String, String> synthesized) {
-		Set<String> reads = new LinkedHashSet<>(ALWAYS);
+		Set<String> reads = new LinkedHashSet<>(always());
 		if (used.contains("of_Color")) {
 			reads.add(COLOUR);
 		}
@@ -163,7 +174,7 @@ public final class DistantVertex {
 
 	/** The whole format for a pack reading those elements: DH's order, and only what was asked for. */
 	public static List<String> carried(Set<String> reads) {
-		return ATTRIBUTES.stream().filter(reads::contains).toList();
+		return attributes().stream().filter(reads::contains).toList();
 	}
 
 	/**
@@ -236,21 +247,31 @@ public final class DistantVertex {
 		// The position inside the section, as DH's own stage works it out (terrain/blaze/vert.vsh:
 		// 66-72): the whole block plus the offset's 256ths, and a model vertex, flagged by bit 0,
 		// reads its three shorts as signed because a model corner can stand below the section.
+		// DH 3.3 has no offset: the position is the whole block alone.
+		boolean offset = carried.contains(OFFSET);
 		lines.add("vec3 ofDistantPosition() {");
-		lines.add("\tvec3 at = vec3(" + POSITION + ") + vec3(" + OFFSET + ".xyz) / 256.0;");
-		lines.add("\tif ((" + OFFSET + ".w & 1u) != 0u) {");
-		lines.add("\t\tat -= vec3(greaterThan(" + POSITION + ", uvec3(32767u))) * 65536.0;");
-		lines.add("\t}");
-		lines.add("\treturn at;");
+		if (offset) {
+			lines.add("\tvec3 at = vec3(" + POSITION + ") + vec3(" + OFFSET + ".xyz) / 256.0;");
+			lines.add("\tif ((" + OFFSET + ".w & 1u) != 0u) {");
+			lines.add("\t\tat -= vec3(greaterThan(" + POSITION + ", uvec3(32767u))) * 65536.0;");
+			lines.add("\t}");
+			lines.add("\treturn at;");
+		} else {
+			lines.add("\treturn vec3(" + POSITION + ");");
+		}
+
 		lines.add("}");
 
 		lines.add("void " + PROLOGUE + "() {");
 		lines.add("\tvec3 at = ofDistantPosition() + " + SECTION_OFFSET + " + ofDistantNudge();");
 		// Camera relative, so a pull toward the camera is a scale, which is what keeps a flat model
 		// from fighting the block behind it.
-		lines.add("\tif ((" + OFFSET + ".w & 2u) != 0u) {");
-		lines.add("\t\tat *= 1.0 - " + PULL + ";");
-		lines.add("\t}");
+		if (offset) {
+			lines.add("\tif ((" + OFFSET + ".w & 2u) != 0u) {");
+			lines.add("\t\tat *= 1.0 - " + PULL + ";");
+			lines.add("\t}");
+		}
+
 		lines.add("\tof_Vertex = vec4(at, 1.0);");
 		// The colour DH worked out and nothing multiplied into it. DH's own stage multiplies its light
 		// map into it there and then; a pack lights its own fragment out of lmCoord, so the product
